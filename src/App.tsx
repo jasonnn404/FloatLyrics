@@ -39,6 +39,7 @@ import {
   type SpotifyPlayback
 } from "./lib/spotify";
 import { formatTime, getActiveLyricIndex, getLyrics, type LyricLine } from "./lib/lyrics";
+import { getLyricSyncTrackKey } from "./lib/lyricTiming";
 import { romanizeLyrics } from "./lib/romanize";
 import {
   defaultTheme,
@@ -69,9 +70,12 @@ const mockLyrics = [
 
 const playbackTickMs = 250;
 const fontScaleStorageKey = "floatlyrics.font-scale";
+const lyricSyncStorageKey = "floatlyrics.lyric-sync-adjustments.v1";
 const minimumFontScale = 70;
 const maximumFontScale = 160;
 const fontScaleStep = 10;
+const lyricSyncStepMs = 100;
+const maximumLyricSyncAdjustmentMs = 5000;
 
 function getStoredFontScale() {
   try {
@@ -82,6 +86,30 @@ function getStoredFontScale() {
   } catch {
     return 100;
   }
+}
+
+function getStoredLyricSyncAdjustments() {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(lyricSyncStorageKey) ?? "{}") as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+
+    return Object.fromEntries(
+      Object.entries(parsed)
+        .filter((entry): entry is [string, number] => (
+          typeof entry[1] === "number" &&
+          Number.isFinite(entry[1]) &&
+          Math.abs(entry[1]) <= maximumLyricSyncAdjustmentMs
+        ))
+        .slice(-80)
+    );
+  } catch {
+    return {};
+  }
+}
+
+function formatLyricSyncAdjustment(adjustmentMs: number) {
+  if (adjustmentMs === 0) return "On time";
+  return `${Math.abs(adjustmentMs / 1000).toFixed(1)}s ${adjustmentMs < 0 ? "early" : "late"}`;
 }
 
 function getStoredTheme() {
@@ -189,6 +217,16 @@ function App() {
   const [lyricsStatus, setLyricsStatus] = useState("Open Spotify desktop");
   const [isLyricsLoading, setIsLyricsLoading] = useState(false);
   const [lyricsRetryCount, setLyricsRetryCount] = useState(0);
+  const [lyricSyncAdjustments, setLyricSyncAdjustments] = useState<Record<string, number>>(
+    getStoredLyricSyncAdjustments
+  );
+
+  const lyricSyncTrackKey = playback
+    ? getLyricSyncTrackKey(playback.title, playback.artist, playback.duration_ms)
+    : "";
+  const lyricSyncAdjustmentMs = lyricSyncTrackKey
+    ? lyricSyncAdjustments[lyricSyncTrackKey] ?? 0
+    : 0;
 
   const estimatedProgressMs = useMemo(() => {
     if (!playback) return 0;
@@ -199,6 +237,7 @@ function App() {
       playback.progress_ms + Math.max(0, playbackClock - playbackUpdatedAt)
     );
   }, [playback, playbackClock, playbackUpdatedAt]);
+  const adjustedLyricProgressMs = estimatedProgressMs - lyricSyncAdjustmentMs;
 
   const displayedLyrics =
     lyricsTextMode === "romanized" && romanizedLyrics.length > 0 ? romanizedLyrics : lyrics;
@@ -256,6 +295,14 @@ function App() {
       // Preference persistence should not block font resizing.
     }
   }, [fontScale]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(lyricSyncStorageKey, JSON.stringify(lyricSyncAdjustments));
+    } catch {
+      // Timing correction should keep working when preference storage is unavailable.
+    }
+  }, [lyricSyncAdjustments]);
 
   useEffect(() => {
     try {
@@ -416,8 +463,8 @@ function App() {
   useEffect(() => {
     if (!playback || lyrics.length === 0) return;
 
-    setCurrentLine(getActiveLyricIndex(lyrics, estimatedProgressMs));
-  }, [estimatedProgressMs, lyrics, playback]);
+    setCurrentLine(getActiveLyricIndex(lyrics, adjustedLyricProgressMs));
+  }, [adjustedLyricProgressMs, lyrics, playback]);
 
   useEffect(() => {
     let isCancelled = false;
@@ -542,7 +589,7 @@ function App() {
         setLyrics(lines);
         setIsLyricsLoading(false);
         setLyricsStatus(lines.length > 0 ? "" : "No synced lyrics found");
-        setCurrentLine(lines.length > 0 ? getActiveLyricIndex(lines, estimatedProgressMs) : 0);
+        setCurrentLine(lines.length > 0 ? getActiveLyricIndex(lines, adjustedLyricProgressMs) : 0);
       })
       .catch((error: unknown) => {
         if (isCancelled) return;
@@ -581,6 +628,29 @@ function App() {
     setFontScale((value) =>
       Math.min(maximumFontScale, Math.max(minimumFontScale, value + change))
     );
+  }
+
+  function changeLyricSyncAdjustment(changeMs: number) {
+    if (!lyricSyncTrackKey) return;
+
+    setLyricSyncAdjustments((currentAdjustments) => ({
+      ...currentAdjustments,
+      [lyricSyncTrackKey]: Math.min(
+        maximumLyricSyncAdjustmentMs,
+        Math.max(
+          -maximumLyricSyncAdjustmentMs,
+          (currentAdjustments[lyricSyncTrackKey] ?? 0) + changeMs
+        )
+      )
+    }));
+  }
+
+  function resetLyricSyncAdjustment() {
+    if (!lyricSyncTrackKey) return;
+    setLyricSyncAdjustments((currentAdjustments) => ({
+      ...currentAdjustments,
+      [lyricSyncTrackKey]: 0
+    }));
   }
 
   function selectThemePreset(id: ThemePresetId) {
@@ -1091,6 +1161,39 @@ function App() {
                   Focus
                 </button>
               </div>
+              {hasSyncedLyrics && (
+                <div className="control-group lyric-sync-control" role="group" aria-label="Lyric timing">
+                  <span className="control-label">Sync</span>
+                  <button
+                    type="button"
+                    aria-label="Show lyrics 0.1 seconds earlier"
+                    title="Show lyrics 0.1 seconds earlier"
+                    disabled={lyricSyncAdjustmentMs <= -maximumLyricSyncAdjustmentMs}
+                    onClick={() => changeLyricSyncAdjustment(-lyricSyncStepMs)}
+                  >
+                    <Minus size={13} />
+                  </button>
+                  <button
+                    type="button"
+                    className="lyric-sync-value"
+                    aria-label={`Lyric timing ${formatLyricSyncAdjustment(lyricSyncAdjustmentMs)}. Reset timing.`}
+                    title="Reset timing for this song"
+                    disabled={lyricSyncAdjustmentMs === 0}
+                    onClick={resetLyricSyncAdjustment}
+                  >
+                    {formatLyricSyncAdjustment(lyricSyncAdjustmentMs)}
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="Show lyrics 0.1 seconds later"
+                    title="Show lyrics 0.1 seconds later"
+                    disabled={lyricSyncAdjustmentMs >= maximumLyricSyncAdjustmentMs}
+                    onClick={() => changeLyricSyncAdjustment(lyricSyncStepMs)}
+                  >
+                    <Plus size={13} />
+                  </button>
+                </div>
+              )}
               <div className="control-group" role="group" aria-label="Metadata display">
                 <span className="control-label">Show</span>
                 <button

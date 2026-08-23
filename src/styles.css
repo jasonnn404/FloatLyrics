@@ -587,6 +587,24 @@ button:hover {
   padding: 0 11px;
 }
 
+.lyric-sync-control button:not(.lyric-sync-value) {
+  display: inline-grid;
+  place-items: center;
+  width: 30px;
+  min-width: 30px;
+  padding: 0;
+}
+
+.lyric-sync-value {
+  min-width: 68px;
+  font-variant-numeric: tabular-nums;
+}
+
+.lyric-sync-value:disabled {
+  opacity: 0.72;
+  color: color-mix(in srgb, var(--theme-text) 78%, transparent);
+}
+
 .control-label {
   padding: 0 8px 0 9px;
   color: color-mix(in srgb, var(--theme-text) 78%, transparent);
